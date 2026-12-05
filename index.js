@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import admin from 'firebase-admin';
 import pino from 'pino';
 import QRCode from 'qrcode';
-import { makeWASocket, DisconnectReason, fetchLatestBaileysVersion, makeCacheableSignalKeyStore, downloadMediaMessage } from '@whiskeysockets/baileys';
+import { makeWASocket, DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion, makeCacheableSignalKeyStore, downloadMediaMessage } from '@whiskeysockets/baileys';
 import { useFirestoreAuthState } from './authstate.js';
 import { makeCore, chatKey, clean } from './core.js';
 
@@ -77,7 +77,10 @@ if (SEND_ONLY) console.log('MODO SOLO ENVÍO: el bot no responde desde aquí; so
 async function start() {
   authApi = authApi || await useFirestoreAuthState(db);
   const { state, saveCreds } = authApi;
-  let version; try { version = (await fetchLatestBaileysVersion()).version; } catch (e) {}
+  // versión actual de WhatsApp Web (si la librería usa una vieja, WhatsApp rechaza con código 405)
+  let version;
+  try { const w = await fetchLatestWaWebVersion(); if (w && w.isLatest) version = w.version; console.log('WA Web versión:', w && w.version && w.version.join('.'), w && w.isLatest ? '(actual)' : '(no se pudo consultar)'); } catch (e) { console.log('WA Web versión: error', e && e.message); }
+  if (!version) { try { const b = await fetchLatestBaileysVersion(); if (b && b.isLatest) version = b.version; } catch (e) {} }
   sock = makeWASocket({
     version, logger, printQRInTerminal: false, browser: ['Comidas El Carbon', 'Chrome', '1.0'],
     auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
