@@ -50,9 +50,9 @@ async function sendText(jid, text, opt = {}) {
 }
 
 // Interruptor del bot por QR: se cambia desde el POS (Ajustes → Conexión directa de WhatsApp). Por defecto, APAGADO.
-let botFlag = false;
+let botFlag = false, wacfg = { manual: [], ignore: [] };
 try {
-  db.collection('pos_wacfg').doc('main').onSnapshot(s => { const v = !!(s.exists && s.data().bot === true); if (v !== botFlag) console.log('Bot por QR:', v ? 'ENCENDIDO' : 'APAGADO'); botFlag = v; }, e => console.error('wacfg', e && e.message));
+  db.collection('pos_wacfg').doc('main').onSnapshot(s => { const d0 = s.exists ? s.data() : {}; wacfg = { manual: Array.isArray(d0.manual) ? d0.manual.map(String) : [], ignore: Array.isArray(d0.ignore) ? d0.ignore.map(String) : [] }; const v = !!(s.exists && s.data().bot === true); if (v !== botFlag) console.log('Bot por QR:', v ? 'ENCENDIDO' : 'APAGADO'); botFlag = v; }, e => console.error('wacfg', e && e.message));
 } catch (e) { console.error('wacfg', e && e.message); }
 const botIsOn = () => !SEND_ONLY && botFlag;
 // Notas de voz → texto con OpenAI (opcional: necesita OPENAI_API_KEY en las variables)
@@ -70,7 +70,8 @@ async function transcribe(m) {
   const j = await r.json();
   return String(j.text || '').trim();
 }
-const core = makeCore({ askBot, sendText, mirror, handoffMin: +HANDOFF_MIN, sendOnly: SEND_ONLY, botOn: botIsOn, transcribe: process.env.OPENAI_API_KEY ? transcribe : null });
+const isBlocked = sender => { const d = String(sender).replace(/\D/g, '').slice(-10); return wacfg.ignore.includes(d) || wacfg.ignore.includes(String(sender)) || wacfg.manual.includes(chatKey(sender)); };
+const core = makeCore({ askBot, sendText, mirror, blocked: isBlocked, handoffMin: +HANDOFF_MIN, sendOnly: SEND_ONLY, botOn: botIsOn, transcribe: process.env.OPENAI_API_KEY ? transcribe : null });
 if (SEND_ONLY) console.log('MODO SOLO ENVÍO: el bot no responde desde aquí; solo se envían los mensajes del POS');
 
 async function start() {
@@ -89,12 +90,21 @@ async function start() {
     if (u.connection === 'close') {
       const code = u.lastDisconnect && u.lastDisconnect.error && u.lastDisconnect.error.output && u.lastDisconnect.error.output.statusCode;
       st = { state: 'cerrado', qr: '', me: '', since: Date.now() };
+      console.log('Conexión cerrada. Código:', code, '| intentos seguidos sin conectar:', reconnects + 1);
       if (code === DisconnectReason.connectionReplaced) {
         console.log('Otra copia del servicio tomó esta sesión de WhatsApp (¿sigue abierto INICIAR.bat en el computador?). Esta copia se detiene.');
         process.exit(0);
       }
       if (code === DisconnectReason.loggedOut) {
         console.log('Sesión cerrada desde el celular: se borra y se pide un QR nuevo');
+        try { await authApi.clear(); } catch (e) {}
+        authApi = null;
+        setTimeout(() => start().catch(e => console.error(e)), 1500);
+      } else if (code !== DisconnectReason.restartRequired && reconnects + 1 >= 5) {
+        // la sesión guardada quedó dañada: no se logra conectar tras varios intentos → se borra y se pide un QR nuevo
+        console.log('Sesión dañada tras varios intentos: se borra para pedir un QR nuevo');
+        reconnects = 0;
+        try { sock.end(); } catch (e) {}
         try { await authApi.clear(); } catch (e) {}
         authApi = null;
         setTimeout(() => start().catch(e => console.error(e)), 1500);
@@ -130,6 +140,13 @@ http.createServer(async (req, res) => {
   if (u.pathname === '/logout' && req.method === 'POST') {
     try { await sock.logout(); } catch (e) {}
     return json(res, 200, { ok: true });
+  }
+  if (u.pathname === '/reset') { // desvincula y pide un QR nuevo (útil cuando el estado queda en «cerrado»)
+    try { sock.end(); } catch (e) {}
+    try { await authApi.clear(); } catch (e) {}
+    authApi = null; reconnects = 0;
+    setTimeout(() => start().catch(e => console.error(e)), 1000);
+    res.writeHead(302, { location: '/qr?key=' + encodeURIComponent(String(key)) }); return res.end();
   }
   if (u.pathname === '/qr') {
     let body;
