@@ -118,6 +118,7 @@ async function start() {
     }
   });
   sock.ev.on('messages.upsert', ({ messages, type }) => {
+    for (const m of messages) console.log('📩 mensaje:', type, '| de:', String((m.key && m.key.remoteJid) || '').slice(0, 24), '| míos:', !!(m.key && m.key.fromMe), '| contenido:', m.message ? Object.keys(m.message)[0] : 'SIN CONTENIDO (no se pudo descifrar)');
     if (type !== 'notify') return;
     for (const m of messages) core.onMessage(m).catch(e => console.error('msg', e && e.message));
   });
